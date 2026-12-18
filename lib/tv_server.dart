@@ -112,14 +112,14 @@ class TvServer {
     await _server?.close(force: true);
     _server = null;
   }
-
+   
   Future<String> adresiGetir() async {
     final List<NetworkInterface> arayuzler =
         await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
-
+    
     String? ilkAdres;
 
     for (final NetworkInterface arayuz in arayuzler) {
@@ -132,7 +132,7 @@ class TvServer {
             ip.startsWith('172.')) {
           return 'http://$ip:$port';
         }
-      }
+      } 
     }
 
     return 'http://${ilkAdres ?? 'IP_BULUNAMADI'}:$port';
@@ -144,6 +144,8 @@ class TvServer {
     cevap.headers.set(
       'Cache-Control',
       'no-store, no-cache, must-revalidate',
+      
+    
     );
     cevap.headers.set('Pragma', 'no-cache');
     cevap.headers.set('Access-Control-Allow-Origin', '*');
@@ -220,32 +222,35 @@ class TvServer {
       cevap.statusCode = HttpStatus.notFound;
       return;
     }
-
+ 
     cevap.headers.contentType = resimMi
         ? _resimTuru(yol ?? '', baytlar)
         : _sesTuru(yol ?? '');
 
-    final String? rangeBasligi =
+    final String? rangeBasligi   =
         istek.headers.value(HttpHeaders.rangeHeader);
 
     if (rangeBasligi == null || !rangeBasligi.startsWith('bytes=')) {
-      cevap.contentLength = baytlar.length;
+      cevap.contentLength = baytlar.length; 
+   
       if (istek.method != 'HEAD') cevap.add(baytlar);
-      return;
-    }
+      return;  
 
+    
+    }
+     
     final RegExpMatch? eslesme =
         RegExp(r'bytes=(\d*)-(\d*)').firstMatch(rangeBasligi);
 
     if (eslesme == null) {
       cevap.statusCode = HttpStatus.requestedRangeNotSatisfiable;
       return;
-    }
-
+    } 
+   
     final int toplam = baytlar.length;
     int baslangic = int.tryParse(eslesme.group(1) ?? '') ?? 0;
     int bitis = int.tryParse(eslesme.group(2) ?? '') ?? (toplam - 1);
-
+    
     if (baslangic < 0) baslangic = 0;
     if (bitis >= toplam) bitis = toplam - 1;
 
@@ -257,7 +262,7 @@ class TvServer {
 
     final Uint8List parca =
         Uint8List.sublistView(baytlar, baslangic, bitis + 1);
-
+  
     cevap.statusCode = HttpStatus.partialContent;
     cevap.headers.set(
       HttpHeaders.contentRangeHeader,
@@ -274,27 +279,28 @@ class TvServer {
     if (await dosya.exists()) {
       return dosya.readAsBytes();
     }
-
+                  
     try {
       final ByteData veri = await rootBundle.load(yol);
       return veri.buffer.asUint8List(
-        veri.offsetInBytes,
+        veri.offsetInBytes, 
         veri.lengthInBytes,
       );
     } catch (_) {
       return null;
     }
   }
-
+  
   ContentType _resimTuru(String yol, Uint8List baytlar) {
     final String kucuk = yol.toLowerCase();
+    
 
     if (kucuk.endsWith('.png') ||
         (baytlar.length >= 8 &&
             baytlar[0] == 0x89 &&
             baytlar[1] == 0x50 &&
             baytlar[2] == 0x4E &&
-            baytlar[3] == 0x47)) {
+            baytlar[3] == 0x47)) { 
       return ContentType('image', 'png');
     }
     if (kucuk.endsWith('.webp') ||
