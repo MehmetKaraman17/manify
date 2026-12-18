@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
-
+import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
@@ -14,13 +14,65 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:typed_data';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:network_info_plus/network_info_plus.dart';
+import 'package:flutter/services.dart';
+import 'tv_server.dart';
+Future<void> googleCastHazirla() async {
+  if (!Platform.isAndroid && !Platform.isIOS) {
+    return;
+  }
+
+  const appId = GoogleCastDiscoveryCriteria.kDefaultApplicationId;
+
+  final GoogleCastOptions options;
+
+  if (Platform.isAndroid) {
+    options = GoogleCastOptionsAndroid(
+      appId: appId,
+      stopCastingOnAppTerminated: false,
+    );
+  } else {
+    options = IOSGoogleCastOptions(
+      GoogleCastDiscoveryCriteriaInitialize.initWithApplicationID(appId),
+      stopCastingOnAppTerminated: false,
+    );
+  }
+
+  await GoogleCastContext.instance.setSharedInstanceWithOptions(options);
+}
+final TvServer tvServer = TvServer();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
   await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.example.muzik_uygulamasi.audio',
-    androidNotificationChannelName: 'Manify müzik oynatma',
+    androidNotificationChannelId:
+        'com.example.muzik_uygulamasi.audio',
+    androidNotificationChannelName:
+        'Manify müzik oynatma',
     androidNotificationOngoing: true,
   );
+
+  // Önce TV sunucusunu başlat.
+  try {
+    final String tvAdresi = await tvServer.baslat();
+    debugPrint('MANIFY TV ADRESİ: $tvAdresi');
+  } catch (hata, stackTrace) {
+    debugPrint('MANIFY TV SUNUCUSU AÇILAMADI: $hata');
+    debugPrintStack(stackTrace: stackTrace);
+  }
+
+  // Cast sunucuyu engellemesin.
+ /* try {
+    await googleCastHazirla().timeout(
+      const Duration(seconds: 5),
+    );
+    debugPrint('GOOGLE CAST HAZIRLANDI');
+  } catch (hata, stackTrace) {
+    debugPrint('GOOGLE CAST HATASI: $hata');
+    debugPrintStack(stackTrace: stackTrace);
+  }*/ 
+
   runApp(const MuzikUygulamasi());
 }
 
@@ -29,7 +81,7 @@ class MuzikUygulamasi extends StatelessWidget {
 
   static const Color turuncu = Color(0xFFFF7A00);
   static const Color siyah = Color(0xFF0B0B0B);
-
+  
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -95,6 +147,10 @@ class ChartSarki {
   final String sanatci;
   final String kapakUrl;
   final String spotifyUrl;
+  final int? gunlukDinlenme;
+  final int? gunlukDegisim;
+  final int? toplamDinlenme;
+  final String chartTarihi;
 
   const ChartSarki({
     required this.sira,
@@ -102,6 +158,10 @@ class ChartSarki {
     required this.sanatci,
     required this.kapakUrl,
     required this.spotifyUrl,
+    required this.gunlukDinlenme,
+    required this.gunlukDegisim,
+    required this.toplamDinlenme,
+    required this.chartTarihi,
   });
 
   factory ChartSarki.fromJson(Map<String, dynamic> json) {
@@ -111,6 +171,10 @@ class ChartSarki {
       sanatci: json['artist']?.toString() ?? 'Bilinmeyen sanatçı',
       kapakUrl: json['imageUrl']?.toString() ?? '',
       spotifyUrl: json['spotifyUrl']?.toString() ?? '',
+      gunlukDinlenme: (json['dailyStreams'] as num?)?.toInt(),
+      gunlukDegisim: (json['dailyChange'] as num?)?.toInt(),
+      toplamDinlenme: (json['totalStreams'] as num?)?.toInt(),
+      chartTarihi: json['chartDate']?.toString() ?? '',
     );
   }
 }
@@ -531,10 +595,13 @@ class Anasayfa extends StatefulWidget {
 }
 
 class _AnasayfaState extends State<Anasayfa> {
+  String _tvAdresi = "Yükleniyor...";
+  bool _tvSesiAcik = false;
+  double _tvSesSeviyesi = 1.0;
   static const Color turuncu = Color(0xFFFF7A00);
   static const Color kartRengi = Color(0xE6181818);
   static const Color seciliKartRengi = Color(0xE63A210D);
-
+  
   final List<Sarki> sarkilar = [
     Sarki(
       ad: 'Gece Ritmi',
@@ -575,6 +642,7 @@ final Map<String, Future<String?>> cihazHazirlamaGorevleri = {};
   late final StreamSubscription<int?> kuyrukDinleyici;
   late final StreamSubscription<PlayerState> oynatmaDurumuDinleyici;
   Timer? bosSehirZamanlayici;
+  Timer? tvSenkronZamanlayici;
   static const MethodChannel cihazMuzikKanali =
     MethodChannel('manify/device_music');
 
@@ -753,7 +821,7 @@ final Map<String, Future<String?>> cihazHazirlamaGorevleri = {};
       Colors.white,
       0.08 + parlama * 0.18,
     )!;
-  }
+  } 
 
   double get _kisilikEfektCarpani {
     switch (aktifKisilik) {
@@ -804,10 +872,111 @@ if (seciliSayfa == 1) {
           sarki.sanatci.toLowerCase().contains(aranan);
     }).toList();
   }
+  Future<void> tvAdresiniGetir() async {
+  final info = NetworkInfo();
 
-  @override
-  void initState() {
+  try {
+    final ip = await info.getWifiIP();
+
+    setState(() {
+      _tvAdresi =
+          ip == null ? "Wi-Fi'ye bağlı değilsiniz" : "http://$ip:8080";
+    });
+  } catch (_) {
+    setState(() {
+      _tvAdresi = "IP alınamadı";
+    });
+  }
+}
+
+String? _tvSesYolunuGetir(Sarki? sarki) {
+  if (sarki == null) {
+    return null;
+  }
+
+  if (!sarki.cihazdanMi) {
+    // Asset şarkıları tv_server.dart içindeki rootBundle üzerinden okunur.
+    return sarki.dosyaYolu;
+  }
+
+  // content:// adresleri tarayıcıya doğrudan verilemez. Cihaz şarkısının
+  // uygulama için hazırlanmış gerçek dosya yolunu gönderiyoruz.
+  final yerelYol = cihazYerelDosyalari[sarki.dosyaYolu];
+  if (yerelYol != null && File(yerelYol).existsSync()) {
+    return yerelYol;
+  }
+
+  return null;
+}
+
+Future<void> _tvSesiniDegistir(bool yeniDeger) async {
+  if (yeniDeger) {
+    final sarki = secilenSarki;
+
+    if (sarki != null && sarki.cihazdanMi) {
+      final yerelYol = await cihazSarkisiniHazirla(sarki);
+
+      if (yerelYol == null || !File(yerelYol).existsSync()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Bu şarkı TV için hazırlanamadı. Başka bir şarkıyla tekrar dene.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+    }
+  }
+
+  if (!mounted) {
+    return;
+  }
+
+  setState(() {
+    _tvSesiAcik = yeniDeger;
+  });
+}
+ 
+
+ @override
+void initState() {
   super.initState();
+
+  tvAdresiniGetir();
+
+  tvSenkronZamanlayici = Timer.periodic(
+  const Duration(milliseconds: 250),  
+  (_) {
+    if (!mounted) {
+      return;
+    }
+
+    final sarki = secilenSarki;
+  
+ tvServer.guncelle(
+  bassModu: bassModu,
+  mod: _kisilikAdi(aktifKisilik),
+  sarki: sarki?.ad ?? 'Şarkı seçilmedi',
+  sanatci: sarki?.sanatci ?? '',
+  calisiyorMu: calisiyorMu,
+  enerji: calisiyorMu ? sesEnerjisi : 0.0,
+  kapakYolu: sarki?.ozelKapakYolu ??
+      ((sarki?.cihazdanMi ?? false) ? null : sarki?.gorselYolu),
+  kapakBaytlari: sarki != null && sarki.cihazdanMi
+      ? cihazKapaklari[sarki.dosyaYolu]
+      : null,
+  sesYolu: _tvSesYolunuGetir(sarki),
+  pozisyonMs: oyuncu.position.inMilliseconds,
+  sureMs: oyuncu.duration?.inMilliseconds ?? 0,
+  tvSesiAcik: _tvSesiAcik,
+  tvSesSeviyesi: _tvSesSeviyesi,
+);
+
+  },
+);
 favorileriYukle();
 unawaited(_duzenlemeleriVeCihazSarkilariniYukle());
 
@@ -1964,7 +2133,7 @@ Future<void> sarkiSec(Sarki sarki) async {
       sesEnerjisi = 0.10;
     });
 
-   unawaited(oyuncu.play());
+   unawaited(oyuncu.play());  
 
 unawaited(_dalgayiHazirla(sarki));
 unawaited(_kapakTemaRenginiGuncelle(sarki));
@@ -1980,7 +2149,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
       sesEnerjisi = 0;
       dalgaHazirlaniyor = false;
     });
-
+ 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
@@ -2097,6 +2266,24 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
     return '$dakika:$saniye';
   }
 
+  String _dinlenmeSayisiniYaz(int? deger) {
+    if (deger == null) {
+      return '—';
+    }
+
+    final negatif = deger < 0;
+    final rakamlar = deger.abs().toString();
+    final parcalar = <String>[];
+
+    for (int bitis = rakamlar.length; bitis > 0; bitis -= 3) {
+      final baslangic = math.max(0, bitis - 3);
+      parcalar.add(rakamlar.substring(baslangic, bitis));
+    }
+
+    final sonuc = parcalar.reversed.join('.');
+    return negatif ? '-$sonuc' : sonuc;
+  }
+
 
   Future<void> _kesfetVerileriniYukle({bool zorla = false}) async {
     if (kesfetYukleniyor ||
@@ -2167,6 +2354,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           .map(
             (eleman) => ChartSarki.fromJson(
               Map<String, dynamic>.from(eleman),
+          
             ),
           )
           .toList();
@@ -2244,29 +2432,183 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        title: Row(
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.asset(
-                'assets/images/manify_logo.png',
-                width: 38,
-                height: 38,
-                fit: BoxFit.cover,
-                errorBuilder: (context, hata, stackTrace) =>
-                    const Icon(Icons.music_note, color: turuncu, size: 30),
+     appBar: AppBar(
+  backgroundColor: Colors.transparent,
+  title: Row(
+    children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.asset(
+          'assets/images/manify_logo.png',
+          width: 38,
+          height: 38,
+          fit: BoxFit.cover,
+          errorBuilder: (context, hata, stackTrace) =>
+              const Icon(
+                Icons.music_note,
+                color: turuncu,
+                size: 30,
               ),
-            ),
-            const SizedBox(width: 10),
-            const Text(
-              'Manify',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ],
         ),
       ),
+      const SizedBox(width: 10),
+      const Text(
+        'Manify',
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    ],
+  ),
+  actions: [
+    IconButton(
+      tooltip: 'TV bağlantısı',
+      icon: const Icon(
+        Icons.tv_rounded,
+        color: turuncu,
+      ),
+      onPressed: () {
+        showDialog(
+          context: context,
+          builder: (dialogContext) {
+            return StatefulBuilder(
+              builder: (context, dialogSetState) {
+                return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(
+                    Icons.tv_rounded,
+                    color: turuncu,
+                  ),
+                  SizedBox(width: 10),
+                  Text('TV Bağlantısı'),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Telefon ve TV aynı Wi-Fi ağına bağlı olmalıdır.',
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'TV veya bilgisayar tarayıcısında bu adresi açın:',
+                    style: TextStyle(
+                      color: Colors.white70,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SelectableText(
+                    _tvAdresi,
+                    style: const TextStyle(
+                      color: turuncu,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0x26181818),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _tvSesiAcik
+                            ? turuncu.withOpacity(0.55)
+                            : Colors.white12,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SwitchListTile(
+                          value: _tvSesiAcik,
+                          activeColor: turuncu,
+                          title: const Text('TV/PC sesini aç'),
+                          subtitle: const Text(
+                            'Tarayıcıda şarkı da çalınsın',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.white60,
+                            ),
+                          ),
+                          onChanged: (yeniDeger) async {
+                            await _tvSesiniDegistir(yeniDeger);
+                            if (dialogContext.mounted) {
+                              dialogSetState(() {});
+                            }
+                          },
+                        ),
+                        if (_tvSesiAcik)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.volume_up_rounded,
+                                  size: 20,
+                                  color: Colors.white70,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Slider(
+                                    value: _tvSesSeviyesi,
+                                    min: 0,
+                                    max: 1,
+                                    onChanged: (yeniSes) {
+                                      setState(() {
+                                        _tvSesSeviyesi = yeniSes;
+                                      });
+                                      dialogSetState(() {});
+                                    },
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 34,
+                                  child: Text(
+                                    '${(_tvSesSeviyesi * 100).round()}',
+                                    textAlign: TextAlign.end,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Tarayıcı ilk kullanımda ses izni isterse ekrandaki "TV SESİNİ BAŞLAT" düğmesine bir kez basın.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.white54,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                  },
+                  child: const Text('Kapat'),
+                ),
+              ],
+                );
+              },
+            );
+          },
+        );
+      },
+    ),
+    const SizedBox(width: 6),
+  ],
+),
+ 
       body: Stack(
         children: [
           Positioned.fill(
@@ -2306,6 +2648,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                       : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  
               Row(
                 children: [
                   Expanded(
@@ -2473,7 +2816,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                  children: [ 
                     Text(
                       'Keşfet',
                       style: TextStyle(
@@ -2484,7 +2827,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                     ),
                     SizedBox(height: 3),
                     Text(
-                      'Spotify Top 50 • Günlük sıralama',
+                      'Spotify Top 50 • Günlük sıralama ve dinlenme',
                       style: TextStyle(color: Colors.white60, fontSize: 13),
                     ),
                   ],
@@ -2509,7 +2852,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
             const SizedBox(height: 5),
             Text(
               'Son güncelleme: $kesfetGuncellemeTarihi',
-              style: const TextStyle(color: Colors.white38, fontSize: 11.5),
+              style: const TextStyle(color: Colors.white38, fontSize: 11.5), 
             ),
           ],
           const SizedBox(height: 18),
@@ -2523,7 +2866,9 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               anaRenk: const Color(0xFFFF6A00),
               kapakUrl: turkiyeBirinci.kapakUrl,
               spotifyUrl: turkiyeBirinci.spotifyUrl,
+              gunlukDinlenme: turkiyeBirinci.gunlukDinlenme,
             ),
+         
           if (turkiyeBirinci != null && globalBirinci != null)
             const SizedBox(height: 14),
           if (globalBirinci != null)
@@ -2536,6 +2881,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               anaRenk: const Color(0xFF7B61FF),
               kapakUrl: globalBirinci.kapakUrl,
               spotifyUrl: globalBirinci.spotifyUrl,
+              gunlukDinlenme: globalBirinci.gunlukDinlenme,
             ),
           const SizedBox(height: 22),
           _kesfetListeBasligi('Türkiye Top 10', Icons.flag_rounded),
@@ -2559,7 +2905,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                 SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Sıralamalar Spotify’ın resmî Top 50 Türkiye ve Global listelerinden alınır. Şarkı kartları Spotify bağlantısına yönlendirir.',
+                    'Sıralamalar Spotify günlük chart verilerine dayanır. Gösterilen değer, ilgili günün filtrelenmiş stream sayısıdır. Şarkı kartları Spotify bağlantısına yönlendirir.',
                     style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.35),
                   ),
                 ),
@@ -2648,6 +2994,31 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(color: Colors.white54, fontSize: 12.5),
                         ),
+                        if (sarki.gunlukDinlenme != null) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.headphones_rounded,
+                                size: 13,
+                                color: Color(0xFF1ED760),
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  'Günlük ${_dinlenmeSayisiniYaz(sarki.gunlukDinlenme)} dinlenme',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF1ED760),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -2670,9 +3041,10 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
     required Color anaRenk,
     required String kapakUrl,
     required String spotifyUrl,
+    required int? gunlukDinlenme,
   }) {
     return Container(
-      height: 194,
+      height: 218,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         gradient: LinearGradient(
@@ -2717,7 +3089,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               children: [
                 Container(
                   width: 118,
-                  height: 158,
+                  height: 182,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(18),
                     gradient: LinearGradient(
@@ -2743,7 +3115,32 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                       Text(sarki, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800, height: 1.05)),
                       const SizedBox(height: 7),
                       Text(sanatci, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                      const SizedBox(height: 17),
+                      if (gunlukDinlenme != null) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.headphones_rounded,
+                              size: 15,
+                              color: Color(0xFF1ED760),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                'Günlük ${_dinlenmeSayisiniYaz(gunlukDinlenme)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFF1ED760),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(color: Colors.black.withOpacity(0.28), borderRadius: BorderRadius.circular(16)),
@@ -2781,7 +3178,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
         children: List.generate(liste.length, (index) {
           final oge = liste[index];
           return Column(
-            children: [
+            children: [ 
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
                 child: Row(
@@ -2823,12 +3220,12 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
       ),
     );
   }
-
+  
   Widget _ritimSehriSayfasi() {
     final sarki = secilenSarki;
-    final enerji =
+    final enerji =  
         calisiyorMu ? sesEnerjisi : sehirDonmusEnerjisi;
-
+     
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2860,6 +3257,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               },
               itemBuilder: (context) => const [
                 PopupMenuItem(
+                  
                   value: 0,
                   child: Text('Açık'),
                 ),
@@ -2975,7 +3373,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                     ),
                   ),
                 ),
-                if (sarki != null)
+                if (sarki != null)  
                   Positioned(
                     right: 16,
                     top: 78,
@@ -2986,7 +3384,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                         border: Border.all(
                           color: _senkronCerceveRengi.withOpacity(
                             0.68 + (_ritimParlamaDegeri * 0.30),
-                          ),
+                          ),    
                           width: 2.4 + (_ritimParlamaDegeri * 1.8),
                         ),
                         boxShadow: [
@@ -3003,7 +3401,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                         opacity: 0.58,
                         child: _kapakGorseli(sarki, 62, 12),
                       ),
-                    ),
+                    ),  
                   ),
                 if (sarki == null)
                   const Center(
@@ -3015,7 +3413,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                   ),
               ],
             ),
-          ),
+          ), 
         ),
         if (sarki != null) ...[
           const SizedBox(height: 6),
@@ -3054,7 +3452,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           ),
         ),
       ),
-
+      
       if (kapakGosterilebilir)
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 650),
@@ -3101,8 +3499,8 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
         ),
       ),
 
-      if (seciliKisilik == GorselKisilik.ocean)
-        Positioned.fill(
+      if (seciliKisilik == GorselKisilik.ocean)   
+        Positioned.fill( 
           child: IgnorePointer(
             child: CustomPaint(
               painter: _OceanDalgaPainter(
@@ -3128,7 +3526,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
     final dengeliEnerji = math.pow(sekilEnerjisi, 1.32).toDouble();
 
     return temelBoyut *
-        (0.78 + (dengeliEnerji * 0.42 * _kisilikEfektCarpani));
+        (0.78 + (dengeliEnerji * 0.42 * _kisilikEfektCarpani)); 
   }
 
   List<Widget> _parlayanSekiller({required bool sadeceToz}) {
@@ -3139,14 +3537,14 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
       [Offset(0.16, 0.11), Offset(0.68, 0.35), Offset(-0.16, 0.48), Offset(0.53, 0.72)],
       [Offset(-0.12, 0.20), Offset(0.52, 0.08), Offset(0.58, 0.62), Offset(0.04, 0.69)],
     ];
-
+    
     final konumlar = sahneKonumlari[gorselSahne];
     const boyutlar = [170.0, 215.0, 180.0, 125.0];
     final renkler = _aktifKisilikPaleti;
     const gucler = [1.0, 0.88, 0.74, 0.95];
 
     final xKonumlari = List<double>.generate(
-      4,
+      4,  
       (i) => ekran.width * konumlar[i].dx,
     );
     final yKonumlari = List<double>.generate(
@@ -3224,7 +3622,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           final merkez1 = Offset(
             xKonumlari[i] + yaricap1,
             yKonumlari[i] + yaricap1,
-          );
+          );  
           final merkez2 = Offset(
             xKonumlari[j] + yaricap2,
             yKonumlari[j] + yaricap2,
@@ -3239,7 +3637,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           final ortakOran = (ortakDerinlik /
                   math.min(yaricap1, yaricap2))
               .clamp(0.0, 1.0)
-              .toDouble();
+              .toDouble();  
           final parlamaBoyutu =
               (ortakDerinlik * 1.80).clamp(24.0, 190.0).toDouble();
           final ortakMerkez = Offset(
@@ -3293,7 +3691,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           curve: Curves.easeOutCubic,
           left: nokta.merkez.dx - (nokta.boyut / 2),
           top: nokta.merkez.dy - (nokta.boyut / 2),
-          child: IgnorePointer(
+          child: IgnorePointer( 
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 55),
               width: nokta.boyut,
@@ -3411,6 +3809,8 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
           if (birinci.daireIndexi == ikinci.daireIndexi) {
             continue;
           }
+
+      
 
           final temasMesafesi =
               ((birinci.boyut + ikinci.boyut) / 2) + 10;
@@ -3538,7 +3938,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                 ),
               ),
             ),
-          ),
+          ),  
         ),
       );
     }).toList();
@@ -3586,12 +3986,12 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                       value: geciciRenk.hue,
                       activeColor: onizleme,
                       onChanged: (deger) => dialogSetState(() {
-                        geciciRenk = geciciRenk.withHue(deger);
+                        geciciRenk = geciciRenk.withHue(deger); 
                       }),
                     ),
                     const Align(
                       alignment: Alignment.centerLeft,
-                      child: Text('Canlılık'),
+                      child: Text('Canlılık'), 
                     ),
                     Slider(
                       min: 0.15,
@@ -3663,7 +4063,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
             .clamp(0.0, 1.0)
             .toDouble();
 
-    return AnimatedPositioned(
+    return AnimatedPositioned(  
       key: ValueKey(anahtar),
       duration: const Duration(milliseconds: 55),
       curve: Curves.easeOut,
@@ -3673,13 +4073,13 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 55),
           curve: Curves.easeOut,
-          width: boyut,
+          width: boyut, 
           height: boyut,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             gradient: RadialGradient(
               colors: [
-                const Color(0xFFFFFF66)
+                const Color(0xFFFFFF66) 
                     .withOpacity(0.18 + (parlaklik * 0.62)),
                 const Color(0xFFFFEB3B)
                     .withOpacity(0.12 + (parlaklik * 0.48)),
@@ -3707,7 +4107,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
     required String anahtar,
     required double x,
     required double y,
-    required double temelBoyut,
+    required double temelBoyut,  
     required Color renk,
     required double guc,
     required GorselKisilik sekilKisilik,
@@ -3758,12 +4158,12 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               errorBuilder: (context, hata, stackTrace) =>
                   const SizedBox.shrink(),
             ),
-          ),
+          ),  
         ),
         if (neonMu)
           CustomPaint(
             painter: _AltigenCercevePainter(
-              renk: renk,
+              renk: renk, 
               enerji: sekilEnerjisi,
             ),
           ),
@@ -3965,6 +4365,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                           ),
                           SizedBox(width: 10),
                           Text(
+                          
                             'Bilgileri düzenle',
                             style: TextStyle(color: Colors.white),
                           ),
@@ -4063,7 +4464,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                 Text(
                   sarki.ad,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  overflow: TextOverflow.ellipsis,  
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -4184,6 +4585,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
             )!.withOpacity(0.08 + (_ritimParlamaDegeri * 0.24)),
             blurRadius: 5 + (_ritimParlamaDegeri * 13),
             spreadRadius: _ritimParlamaDegeri * 1.2,
+          
           ),
         ],
       ),
@@ -4228,7 +4630,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                   Icons.shuffle_rounded,
                   color: karisikCalmaAcik
                       ? kapakTemaRengi
-                      : Colors.white54,
+                      : Colors.white54, 
                 ),
               ),
               IconButton(
@@ -4244,9 +4646,9 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
             ],
           ),
           if (dalgaHazirlaniyor)
-            const Padding(
+            const Padding( 
               padding: EdgeInsets.only(top: 7),
-              child: Text(
+              child: Text( 
                 'Şarkının ritmi analiz ediliyor...',
                 style: TextStyle(
                   fontSize: 11,
@@ -4284,7 +4686,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                     WidgetStateProperty.resolveWith<Color?>(
                   (durumlar) => durumlar.contains(WidgetState.selected)
                       ? kapakTemaRengi
-                      : Colors.transparent,
+                      : Colors.transparent, 
                 ),
                 foregroundColor:
                     WidgetStateProperty.resolveWith<Color?>(
@@ -4301,7 +4703,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 8),  
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
@@ -4321,10 +4723,11 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                 items: GorselKisilik.values.map((kisilik) {
                   return DropdownMenuItem<GorselKisilik>(
                     value: kisilik,
+      
                     child: Row(
-                      children: [
+                      children: [ 
                         Icon(
-                          _kisilikIkonu(kisilik),
+                          _kisilikIkonu(kisilik),   
                           size: 18,
                           color: kisilik == seciliKisilik
                               ? _aktifKisilikPaleti.first
@@ -4399,7 +4802,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                       overlayColor: kapakTemaRengi.withOpacity(0.16),
                     ),
                     child: Slider(
-                      value: deger,
+                      value: deger,  
                       max: maksimum,
                       onChanged: (yeniDeger) {
                         oyuncu.seek(
@@ -4439,7 +4842,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                 icon: const Icon(Icons.skip_previous, size: 34),
               ),
               const SizedBox(width: 6),
-              IconButton(
+              IconButton( 
                 onPressed: oynatDurdur,
                 icon: Icon(
                   calisiyorMu
@@ -4471,7 +4874,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
                   Icon(
                     sesSeviyesi == 0
                         ? Icons.volume_off_rounded
-                        : sesSeviyesi < 0.5
+                        : sesSeviyesi < 0.5 
                         ? Icons.volume_down_rounded
                         : Icons.volume_up_rounded,
                     size: 16,
@@ -4533,7 +4936,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
       ),
     );
   }
-
+  
  Widget _kapakGorseli(Sarki sarki, double boyut, double koseler) {
   final varsayilanKapak = Container(
     width: boyut,
@@ -4543,7 +4946,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
       Icons.music_note,
       color: turuncu,
       size: 27,
-    ),
+    ),  
   );
 
   final ozelKapakYolu = sarki.ozelKapakYolu;
@@ -4559,13 +4962,13 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
         fit: BoxFit.cover,
         gaplessPlayback: true,
         errorBuilder: (context, hata, stackTrace) {
-          return varsayilanKapak;
+          return varsayilanKapak; 
         },
       ),
     );
   }
 
-  if (sarki.cihazdanMi) {
+  if (sarki.cihazdanMi) { 
     final kapak = cihazKapaklari[sarki.dosyaYolu];
 
     return ClipRRect(
@@ -4601,6 +5004,7 @@ unawaited(_kapakTemaRenginiGuncelle(sarki));
 
   @override
   void dispose() {
+    tvSenkronZamanlayici?.cancel();
     bosSehirZamanlayici?.cancel();
     oynaticiDinleyici.cancel();
     oynatmaDurumuDinleyici.cancel();
@@ -5203,7 +5607,7 @@ class _RitimSehriPainter extends CustomPainter {
         );
       }
       return;
-    }
+    } 
 
     if (havaEfekti == 2) {
       final kar = Paint()..color = const Color(0xCCFFF4E8);
@@ -5217,7 +5621,7 @@ class _RitimSehriPainter extends CustomPainter {
           1.0 + (i % 3) * 0.55,
           kar,
         );
-      }
+      } 
       return;
     }
 
@@ -5228,14 +5632,14 @@ class _RitimSehriPainter extends CustomPainter {
       );
       for (int i = 0; i < 8; i++) {
         final kayma = math.sin(t * 0.17 + i * 1.4) * 32;
-        final sisAlani = Rect.fromCenter(
+        final sisAlani = Rect.fromCenter( 
           center: Offset(
             size.width * (0.04 + i * 0.145) + kayma,
             size.height * (0.19 + i * 0.10),
           ),
           width: size.width * 0.80,
           height: 72 + i * 9,
-        );
+        ); 
         canvas.drawOval(
           sisAlani,
           Paint()
@@ -5249,8 +5653,8 @@ class _RitimSehriPainter extends CustomPainter {
             ).createShader(sisAlani),
         );
       }
-      return;
-    }
+      return; 
+    }  
 
     if (havaEfekti == 4) {
       for (int i = 0; i < 4; i++) {
@@ -5378,7 +5782,7 @@ class _RitimSehriPainter extends CustomPainter {
         ..color = Color.lerp(
           vurguRengi,
           Colors.white,
-          0.45,
+          0.45, 
         )!
             .withOpacity(0.33)
         ..strokeWidth = 1.2;
@@ -5501,7 +5905,7 @@ class _RitimSehriPainter extends CustomPainter {
           final ust = tabanY - yukseklik;
           final yanPay = 7.0 * olcek;
           final catiPay = 5.0 * olcek;
-
+    
           final onYuz = Rect.fromLTWH(
             sol,
             ust,
@@ -5550,9 +5954,9 @@ class _RitimSehriPainter extends CustomPainter {
                 104,
                 20,
                 0.20 + e * 0.30,
-              ),
+              ), 
           );
-
+          
           final pencere = Paint();
           final pencereW =
               math.max(1.6, genislik * 0.15).toDouble();
@@ -5591,14 +5995,14 @@ class _RitimSehriPainter extends CustomPainter {
           }
 
         }
-      }
+      } 
     }
 
     _billboardCiz(
       canvas,
       size,
       sarkiAdi,
-      sanatciAdi,
+      sanatciAdi, 
       parlamaRitmi.clamp(0.0, 1.0).toDouble(),
     );
 
@@ -5744,7 +6148,7 @@ class _RitimSehriPainter extends CustomPainter {
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
               colors: [
-                renk.withOpacity(farSaydamligi),
+                renk.withOpacity(farSaydamligi),  
                 renk.withOpacity(0),
               ],
             ).createShader(farHuzmesi.getBounds()),
@@ -5788,7 +6192,7 @@ class _RitimSehriPainter extends CustomPainter {
             x - 3.8 * olcek,
             y - 7.2 * olcek,
             x + 3.8 * olcek,
-            y - 1.0 * olcek,
+            y - 1.0 * olcek, 
           ),
           Radius.circular(1.5 * olcek),
         ),
@@ -5807,7 +6211,7 @@ class _RitimSehriPainter extends CustomPainter {
           ),
           Radius.circular(1.2 * olcek),
         ),
-        tekerBoyasi,
+        tekerBoyasi,  
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(
