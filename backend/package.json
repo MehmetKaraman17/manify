@@ -1,0 +1,17 @@
+{
+  "name": "manify-spotify-backend",
+  "version": "1.0.0",
+  "description": "Manify Spotify Daily Top 50 API backend",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "spotify-url-info": "^3.2.8"
+  }
+}
